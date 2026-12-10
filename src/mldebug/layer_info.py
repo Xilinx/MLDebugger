@@ -13,12 +13,12 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from mldebug.aie_overlay import Overlay
+from mldebug.aie_overlay import Overlay, detect_plio_col_offset, read_active_cores
 from mldebug.arch.device_configs import AIE_DEV_PHX, AIE_DEV_STX
 from mldebug.mladf_report import MladfReport
 from mldebug.work_dir import _parse_flexml_layer_id
 from mldebug.work_dir import WorkDir
-from mldebug.utils import LOGGER
+from mldebug.utils import LOGGER, cleanup_and_exit
 from mldebug.utils import Version
 
 # kernels that don't behave well with breakpoints
@@ -737,9 +737,19 @@ class LayerInfo:
     if has_bi:
       data = self._read_buffer_info(args.buffer_info)
     # 2. Initialize Overlay from Layout
+    aie_dir = getattr(args, "aie_dir", None)
+    col_offset = detect_plio_col_offset(aie_dir)
+    if col_offset:
+      print(f"[INFO] PLIO configuration detected: columns 0-{col_offset - 1} have no active cores.")
     self.overlay = Overlay(
-      args.aie_iface, self.layout, overlay=args.overlay, multistamp=args.run_flags.multistamp
+      args.aie_iface,
+      self.layout,
+      overlay=args.overlay,
+      multistamp=args.run_flags.multistamp,
+      col_offset=col_offset,
     )
+    if col_offset:
+      self._check_active_cores(args, aie_dir)
     # Re-sync local view in case Overlay applied -o overrides.
     num_batches = self.overlay.get_batch_count()
     num_stamps = self.overlay.get_stamps_per_batch()
@@ -747,7 +757,7 @@ class LayerInfo:
     # TBD: memory optimize this as this json can be large
     if not args.aie_only and has_bi and use_mladf:
       self.mladf_report = MladfReport(
-        args.buffer_info, args.mladf_report, self.overlay.get_stampwidth()
+        args.buffer_info, args.mladf_report, self.overlay.get_stampwidth(), col_offset
       )
     # 4. Initialize Layers
     if not args.aie_only:
@@ -774,6 +784,21 @@ class LayerInfo:
         self._initialize_layers_from_workdir_x2(args)
       else:
         self._initialize_layers_from_workdir(args)
+
+  def _check_active_cores(self, args, aie_dir):
+    """
+    Exit if the active cores in active_cores.json differ from the offset overlay's cores.
+    """
+    active = read_active_cores(aie_dir)
+    expected = self.overlay.get_physical_cores()
+    if active == expected:
+      return
+    LOGGER.log(
+      f"[ERROR] active_cores.json does not match overlay {self.overlay.get_repr()} "
+      f"at column offset {self.overlay.col_offset}: "
+      f"missing {sorted(expected - active)[:8]}, unexpected {sorted(active - expected)[:8]}."
+    )
+    cleanup_and_exit(args, 1)
 
   def update_work_dir(self, layer_order):
     """
