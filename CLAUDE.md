@@ -440,6 +440,14 @@ rest of the system: `get_stampcount` (total replicas, B*S),
 `get_batch_count`, `get_stamps_per_batch`, `get_stampwidth` (C),
 `replica_to_batch`, `replica_to_stamp`, `is_leftmost_in_batch`.
 
+`col_offset` is the physical column of the first stamp; stamps stay
+logically at columns 0..C-1 and `get_stamp_base_col(sid)` (offset +
+`sid*C`) is the one place a physical column is computed. It is non-zero
+only for PLIO designs: `detect_plio_col_offset()` reads
+`Work/aie/active_cores.json` and returns 6 when columns 0-5 have no
+active core, else 0. `LayerInfo` then requires the active cores to equal
+`get_physical_cores()` and exits on a mismatch.
+
 ### `arch/` -- per-device definitions
 
 `loader.load_aie_arch(device)` returns one of `aie2p_defs` (PHX/STX),
@@ -477,6 +485,9 @@ to its aiecompiler layer(s) by matching parent graph names
 debugger to handle templated-graph (TG) layers when `enable_tg` is
 on; without this report the debugger marks TG layers as unsupported
 and skips them.
+
+Its `core_information` keys are physical (`<col>_<row>`), so lookups
+add the overlay's `col_offset`.
 
 `get_l2_buffers_for_bilo()` returns the de-duplicated
 `l2_data_memory_info` entries (name, ping/pong location, offset and

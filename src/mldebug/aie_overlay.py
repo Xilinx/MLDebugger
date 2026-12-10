@@ -5,6 +5,39 @@
 Manages overlays and stamps
 """
 
+import json
+import os
+
+# Leading columns that only do PLIO transfers and run no cores.
+PLIO_COLS = 6
+
+
+def read_active_cores(aie_dir):
+  """
+  Set of (col, row) cores in <aie_dir>/aie/active_cores.json, or None if absent/unreadable.
+  """
+  if not aie_dir:
+    return None
+  path = os.path.join(aie_dir, "aie", "active_cores.json")
+  if not os.path.isfile(path):
+    return None
+  try:
+    with open(path, encoding="utf-8") as fd:
+      entries = json.load(fd)["ActiveCores"]
+    return {tuple(int(x) for x in key.split("_")) for entry in entries for key in entry}
+  except (OSError, ValueError, KeyError, TypeError):
+    return None
+
+
+def detect_plio_col_offset(aie_dir):
+  """
+  PLIO_COLS if the first PLIO_COLS columns have no active core, else 0.
+  """
+  cores = read_active_cores(aie_dir)
+  if cores and min(col for col, _ in cores) == PLIO_COLS:
+    return PLIO_COLS
+  return 0
+
 
 class Overlay:
   """
@@ -17,11 +50,12 @@ class Overlay:
     R = rows per stamp
 
   Replicas are packed stamp-inner along columns: replica i = b*S + s occupies
-  columns [i*C, (i+1)*C). The flat replica id is what the rest of the system
-  refers to as "sid" (stamp id).
+  columns [off + i*C, off + (i+1)*C), where `off` is col_offset (leading
+  columns with no cores, e.g. PLIO-only). The flat replica id is what the rest
+  of the system refers to as "sid" (stamp id).
   """
 
-  def __init__(self, aie_iface, layout, overlay=None, multistamp=False):
+  def __init__(self, aie_iface, layout, overlay=None, multistamp=False, col_offset=0):
     """
     Initialize the Overlay with layout and tile information.
 
@@ -35,22 +69,14 @@ class Overlay:
         '2x4x4' or '4x4'). Forces batches=1 when supplied.
       multistamp (bool, optional): When False, collapse to a single active
         replica. Defaults to False.
+      col_offset (int, optional): Physical column of the first stamp. Stamps stay
+        logically at columns 0..C-1; only physical lookups add this. Defaults to 0.
     """
     self.aie_iface = aie_iface
+    self.col_offset = col_offset
     self.stamps = {}
     self.impls = {}
     batches, stamps_per_batch, ncol, nrow = self._get_layout(overlay, layout)
-
-    # Materialize tiles for every physical replica so dropped ones stay quiescible.
-    for b in range(batches):
-      for s in range(stamps_per_batch):
-        replica_id = b * stamps_per_batch + s
-        tiles = []
-        start_col = replica_id * ncol
-        for col in range(start_col, start_col + ncol):
-          for row in range(nrow + self.aie_iface.AIE_TILE_ROW_OFFSET):
-            tiles.append((col, row))
-        self.stamps[replica_id] = tiles
 
     # Without `multistamp`, collapse to one active replica so LayerInfo/DebugState/
     # backends size to it; extras stay in self.stamps (see get_inactive_tiles).
@@ -58,6 +84,17 @@ class Overlay:
       self.layout = (batches, stamps_per_batch, ncol, nrow)
     else:
       self.layout = (1, 1, ncol, nrow)
+
+    # Materialize tiles for every physical replica so dropped ones stay quiescible.
+    for b in range(batches):
+      for s in range(stamps_per_batch):
+        replica_id = b * stamps_per_batch + s
+        tiles = []
+        start_col = self.get_stamp_base_col(replica_id)
+        for col in range(start_col, start_col + ncol):
+          for row in range(nrow + self.aie_iface.AIE_TILE_ROW_OFFSET):
+            tiles.append((col, row))
+        self.stamps[replica_id] = tiles
 
   def _get_layout(self, args_overlay, layout):
     """
@@ -93,6 +130,20 @@ class Overlay:
     print("[INFO] Using Layout: ", batches, stamps_per_batch, ncol, nrow)
 
     return batches, stamps_per_batch, ncol, nrow
+
+  def get_stamp_base_col(self, sid):
+    """
+    Physical column of a replica's logical column 0: col_offset + sid * C.
+    """
+    return self.col_offset + sid * self.layout[2]
+
+  def get_physical_cores(self):
+    """
+    Set of (col, row) cores (row relative to the first core row) of every physical replica.
+    """
+    tiles = [t for replica in self.stamps.values() for t in replica]
+    tiles = self.aie_iface.filter_tiles(self.aie_iface.AIE_TILE_T, tiles)
+    return {(c, r - self.aie_iface.AIE_TILE_ROW_OFFSET) for c, r in tiles}
 
   def get_first_relative_core_tile(self, stamp_id=0):
     """
