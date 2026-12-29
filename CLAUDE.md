@@ -444,8 +444,8 @@ rest of the system: `get_stampcount` (total replicas, B*S),
 logically at columns 0..C-1 and `get_stamp_base_col(sid)` (offset +
 `sid*C`) is the one place a physical column is computed. It is non-zero
 only for PLIO designs: `detect_plio_col_offset()` reads
-`Work/aie/active_cores.json` and returns 6 when columns 0-5 have no
-active core, else 0. `LayerInfo` then requires the active cores to equal
+`Work/aie/active_cores.json` and returns the lowest active core column,
+or 0 if unavailable. `LayerInfo` then requires the active cores to equal
 `get_physical_cores()` and exits on a mismatch.
 
 ### `arch/` -- per-device definitions

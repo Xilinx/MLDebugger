@@ -8,9 +8,6 @@ Manages overlays and stamps
 import json
 import os
 
-# Leading columns that only do PLIO transfers and run no cores.
-PLIO_COLS = 6
-
 
 def read_active_cores(aie_dir):
   """
@@ -31,11 +28,11 @@ def read_active_cores(aie_dir):
 
 def detect_plio_col_offset(aie_dir):
   """
-  PLIO_COLS if the first PLIO_COLS columns have no active core, else 0.
+  Lowest active core column in <aie_dir>/aie/active_cores.json, or 0 if unavailable.
   """
   cores = read_active_cores(aie_dir)
-  if cores and min(col for col, _ in cores) == PLIO_COLS:
-    return PLIO_COLS
+  if cores:
+    return min(col for col, _ in cores)
   return 0
 
 
