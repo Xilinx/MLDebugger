@@ -136,7 +136,7 @@ class MemoryDumper:
         data = []
         for l2 in group:
           # TG columns are absolute (each replica has its own entry); others are stamp-relative
-          col = l2.col if buffer.tg else l2.col + sid * overlay.get_stampwidth()
+          col = l2.col if buffer.tg else l2.col + overlay.get_stamp_base_col(sid)
           if (col, l2.row) not in overlay.get_tiles(self.args.aie_iface.MEM_TILE_T, stamp_id=sid):
             continue
           data.extend(self.impl.dump_memory(col, l2.row, l2.address, l2.size))

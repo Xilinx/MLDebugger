@@ -14,7 +14,7 @@ import os
 import subprocess
 import re
 
-from mldebug.aie_overlay import Overlay
+from mldebug.aie_overlay import Overlay, detect_plio_col_offset
 from mldebug.arch import (
   load_aie_arch,
   resolve_variant,
@@ -741,7 +741,11 @@ def _candidate_core_tiles(args, runs):
       continue
     # multistamp keeps replicas that the runtime view collapses.
     overlay = Overlay(
-      args.aie_iface, _buffer_layout(info), overlay=args.overlay, multistamp=True
+      args.aie_iface,
+      _buffer_layout(info),
+      overlay=args.overlay,
+      multistamp=True,
+      col_offset=detect_plio_col_offset(os.path.join(folder, fsp, "aiecompiler", "Work")),
     )
     for tile in overlay.get_tiles(args.aie_iface.AIE_TILE_T, raw=True):
       if tile not in seen:

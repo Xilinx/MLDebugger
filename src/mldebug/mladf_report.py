@@ -47,20 +47,26 @@ class MladfReport:
   Encapsulates MLADF Details
   """
 
-  def __init__(self, bi_file, m2_file, cps=4):
+  def __init__(self, bi_file, m2_file, cps=4, col_offset=0):
     """
     bi_file: path to buffer_info.json
     m2_file: path to mladf report
     cps: cols per stamp
+    col_offset: physical column of the first stamp (report core names are physical)
     """
     bi_data = load_json(Path(bi_file))
     m2_data = load_json(Path(m2_file))
     self.cps = cps
+    self.col_offset = col_offset
 
     self.bi_layers = bi_data.get("layers", {})
     self.m2_layers = m2_data.get("layer_information", {})
     self.bi_to_m2 = self._approach1_map(self.bi_layers, self.m2_layers)
     self._warn_unmapped_compute()
+
+  def _core_name(self, sid):
+    """core_information key of the first core of per-batch stamp `sid`."""
+    return f"{self.col_offset + sid * self.cps}_0"
 
   def get_unclaimed_layers(self):
     """
@@ -117,8 +123,8 @@ class MladfReport:
     running = []
     described = 0
     for s in range(max_stamps):
-      # Batch 0 only: per-batch stamp s is the core at column s*cps, row 0.
-      core = f"{s * self.cps}_0"
+      # Batch 0 only: per-batch stamp s is the core at column offset + s*cps, row 0.
+      core = self._core_name(s)
       infos = [lyr.get("core_information", {}).get(core) for lyr in aiec_layers]
       infos = [i for i in infos if i is not None]
       if not infos:
@@ -173,7 +179,7 @@ class MladfReport:
     """
     aiec_layers = self.get_aiec_layers_by_bilo(bilo, ids)
     if aiec_layers:
-      core = f"{sid * self.cps}_0"
+      core = self._core_name(sid)
       if aiec_layers[0]["core_information"].get(core):
         try:
           kname = aiec_layers[0]["core_information"][core]["kernel_name"]
@@ -193,7 +199,7 @@ class MladfReport:
       return 1
     iters = 0
     for aiec_layer in aiec_layers:
-      iters += aiec_layer["core_information"]["0_0"]["kernel_repetition"]
+      iters += aiec_layer["core_information"][self._core_name(0)]["kernel_repetition"]
     return iters
 
   def get_elfid_for_bilo(self, bilo, sid, ids=None):
@@ -204,7 +210,7 @@ class MladfReport:
     if not aiec_layers:
       return -1
 
-    core = f"{sid * self.cps}_0"
+    core = self._core_name(sid)
     pm_info = {}
     if aiec_layers[0]["core_information"].get(core):
       pm_info = aiec_layers[0]["core_information"][core].get("pm_information", {})
