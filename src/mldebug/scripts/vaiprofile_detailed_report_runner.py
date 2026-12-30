@@ -87,7 +87,9 @@ from the test folder. If the collect fails, a warning is printed and the runs go
 ahead. Each of these runs uses
 vitisai_config.json with control_instrumentation added to
 vaiml_config.ai_analyzer_enhanced_profiling and
-vaiml_config.profiling_runtime_config set to one of PROFILE_RUNS. Each run gets
+vaiml_config.profiling_runtime_config set to one of PROFILE_RUNS; with
+--single-inf that is the only entry of a profile_runs list, so only the
+first inference of each run is profiled. Each run gets
 <test>/vaiprofile_reports/<run folder>/ holding the vitisai_config.json it used,
 its board_run.log, vaiprofile-collect-data.log and the vai_profile.zip made by
 vaiprofile-collect-data <test>/, saved as vaiprofile_data.zip. vitisai_config.json
@@ -422,10 +424,16 @@ def without_control_instrumentation(cfg):
     return cfg
 
 
-def with_runtime_config(cfg, runtime):
+def runtime_config(runtime, single_inf):
+    """Return the profiling_runtime_config for one of PROFILE_RUNS. With single_inf it is a one-entry
+    profile_runs list, so XDP profiles only the first inference of the run."""
+    return {'control_instrumentation': {'profile_runs': [dict(runtime)]} if single_inf else dict(runtime)}
+
+
+def with_runtime_config(cfg, runtime, single_inf):
     cfg = copy.deepcopy(cfg)
     for vc in vaiml_configs(cfg):
-        vc['profiling_runtime_config'] = {'control_instrumentation': dict(runtime)}
+        vc['profiling_runtime_config'] = runtime_config(runtime, single_inf)
     return cfg
 
 
@@ -533,7 +541,7 @@ def base_run(cmd, test_dir, cfg, timeout, tag):
     return status, rc, secs, note
 
 
-def profile_test(test_dir, cmd, base_cfg, timeout, tag):
+def profile_test(test_dir, cmd, base_cfg, timeout, tag, single_inf):
     """Run the PROFILE_RUNS captures. Return {run id: status}."""
     prof_dir = os.path.join(test_dir, PROFILE_DIR)
     if os.path.isdir(prof_dir):
@@ -551,7 +559,7 @@ def profile_test(test_dir, cmd, base_cfg, timeout, tag):
             run_dir = os.path.join(prof_dir, run_name)
             os.makedirs(run_dir)
             with open(config, 'w') as fh:
-                json.dump(with_runtime_config(base_cfg, runtime), fh, indent=4)
+                json.dump(with_runtime_config(base_cfg, runtime, single_inf), fh, indent=4)
             shutil.copy2(config, os.path.join(run_dir, CONFIG))
             print('%s: Profiling Run %s %s (%s) ...' % (tag, run_id, run_name,
                                                         ', '.join('%s=%s' % kv for kv in runtime.items())))
@@ -836,7 +844,7 @@ def run_one_test(name, test_dir, model, tag, test_runner, profiling, args):
                 run_dir = os.path.join(PROFILE_DIR, run_name)
                 print('  Profiling Run %s: %s with control_instrumentation and '
                       'vaiml_config.profiling_runtime_config = %s, copied to %s/' % (
-                          run_id, CONFIG, json.dumps({'control_instrumentation': runtime}), run_dir))
+                          run_id, CONFIG, json.dumps(runtime_config(runtime, args.single_inf)), run_dir))
                 print('    %s > %s/%s; %s %s/ > %s/%s; mv %s %s/%s' % (
                     subprocess.list2cmdline(cmd), run_dir, BASE_LOG, COLLECT, test_dir, run_dir, COLLECT_LOG,
                     COLLECT_ZIP, run_dir, REPORT_ZIP))
@@ -882,7 +890,7 @@ def run_one_test(name, test_dir, model, tag, test_runner, profiling, args):
         print('%s: No %s in test folder; backup collect skipped' % (tag, ' or '.join(BACKUP_TRIGGERS)))
     pstart = time.time()
     try:
-        for run_id, result in profile_test(test_dir, cmd, base_cfg, args.timeout, tag).items():
+        for run_id, result in profile_test(test_dir, cmd, base_cfg, args.timeout, tag, args.single_inf).items():
             row['run_' + run_id] = result
     except OSError as e:
         row['profile'] = 'ERROR (%s)' % e
@@ -908,6 +916,10 @@ def main():
                     help='Only do the base run of each test; by default, after a PASS, each test is run %d more '
                          'times with detailed profiling and the data is collected in <test>/%s'
                          % (len(PROFILE_RUNS), PROFILE_DIR))
+    ap.add_argument('--single-inf', action='store_true',
+                    help='Profile only the first inference of each profiling run (the metric sets of that run are '
+                         'passed to XDP as the only profile_runs entry); by default every inference of a '
+                         'profiling run is profiled')
     ap.add_argument('--timeout', type=float, default=1800, help='Per-step timeout in seconds (default 1800)')
     ap.add_argument('--skip-setup', action='store_true',
                     help='Skip the pip3 config/install setup commands (environment is still set; the VAI package '
@@ -924,8 +936,12 @@ def main():
         ap.error('--extract-dir needs --archive')
     if args.runner_cmd is not None and not args.runner_cmd.strip():
         ap.error('--runner-cmd is empty')
+    if args.single_inf and not profiling:
+        ap.error('--single-inf and --no-detailed-profiling cannot be used together')
     print('Control Instrumentation based Detailed Profiling : %s'
           % ('ON' if profiling else 'OFF (--no-detailed-profiling)'))
+    if args.single_inf:
+        print('Single-Inference mode : ON (only the first inference of each profiling run is profiled)')
     banner('Test Discovery')
     if args.archive:
         archive = os.path.abspath(args.archive)
